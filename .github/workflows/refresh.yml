@@ -1,0 +1,54 @@
+name: Monthly refresh
+
+on:
+  schedule:
+    # 06:17 UTC on the 20th of every month
+    - cron: '17 6 20 * *'
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: 'scrape = run both Apify tasks now; latest = reuse their last successful runs'
+        type: choice
+        options: [scrape, latest]
+        default: latest
+
+permissions:
+  contents: write
+
+concurrency:
+  group: refresh
+  cancel-in-progress: false
+
+jobs:
+  refresh:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Pull LinkedIn data from Apify
+        env:
+          APIFY_TOKEN: ${{ secrets.APIFY_TOKEN }}
+          APIFY_POSTS_TASK_ID: ${{ vars.APIFY_POSTS_TASK_ID }}
+          APIFY_PROFILES_TASK_ID: ${{ vars.APIFY_PROFILES_TASK_ID }}
+          MODE: ${{ github.event_name == 'schedule' && 'scrape' || inputs.mode }}
+        run: python scripts/fetch_apify.py
+
+      - name: Build the dashboard
+        run: python scripts/build.py
+
+      - name: Commit the new snapshot
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add docs/index.html data/metrics.json
+          if git diff --cached --quiet; then
+            echo "Nothing changed."
+          else
+            git commit -m "Monthly refresh $(date -u +%Y-%m-%d)"
+            git push
+          fi
