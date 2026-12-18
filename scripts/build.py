@@ -1,11 +1,12 @@
 """Turn the raw Apify exports into the dashboard.
 
-Reads data/raw/posts.json, data/raw/profiles.json (and meta.json if present) plus config/people.json.
+Reads the running archive in data/archive (built up by scripts/archive.py), data/raw/meta.json if present,
+and config/people.json.
 Writes data/metrics.json and docs/index.html.
 
 The window is rolling: everything is measured back from the refresh date, never from a calendar month.
 """
-import json, os, re, statistics as st, collections, urllib.parse
+import csv, glob, json, os, re, statistics as st, collections, urllib.parse
 from datetime import datetime, timedelta, timezone
 
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
@@ -13,8 +14,9 @@ P = lambda *a: os.path.join(ROOT, *a)
 WINDOW_DAYS = 365          # rolling year of posts kept in the dashboard
 REFRESH_DAY = 20           # matches the schedule in .github/workflows/refresh.yml
 
-raw = json.load(open(P("data/raw/posts.json"), encoding="utf-8"))
-profiles = json.load(open(P("data/raw/profiles.json"), encoding="utf-8"))
+raw = [x for f in sorted(glob.glob(P("data/archive/posts/*.json"))) for x in json.load(open(f, encoding="utf-8"))]
+if not raw:
+    raise SystemExit("The archive is empty. Run scripts/archive.py first.")
 people_cfg = json.load(open(P("config/people.json"), encoding="utf-8"))
 meta = json.load(open(P("data/raw/meta.json"))) if os.path.exists(P("data/raw/meta.json")) else {}
 
@@ -54,7 +56,7 @@ def fmt(p):
     return "Text only"
 
 def visual(p):
-    if p.get("images"): return {"kind": "image", "src": p["images"][0], "more": len(p["images"]) - 1}
+    if p.get("images"): return {"kind": "image", "src": p["images"][0], "more": max(0, (p.get("image_count") or len(p["images"])) - 1)}
     d = p.get("doc") or {}
     if d.get("slide_images"): return {"kind": "image", "src": d["slide_images"][0], "more": 0}
     if p.get("video_url"): return {"kind": "video"}
@@ -62,12 +64,13 @@ def visual(p):
     return None
 
 # ---------- Followers ----------
-followers = {}
-for pr in profiles:
-    q = (pr.get("originalQuery") or {}).get("query") or pr.get("linkedinUrl") or pr.get("publicIdentifier")
-    k = SLUG2KEY.get(norm(q)) or SLUG2KEY.get(norm(pr.get("publicIdentifier")))
-    if k:
-        followers[k] = pr.get("followerCount") or 0
+followers = {}   # latest logged count for each person
+fpath = P("data/archive/followers.csv")
+if os.path.exists(fpath):
+    for r in sorted(csv.DictReader(open(fpath, encoding="utf-8")), key=lambda r: r["date"]):
+        k = SLUG2KEY.get(norm(r["slug"]))
+        if k:
+            followers[k] = int(r["followers"])
 
 # ---------- Months (calendar buckets covering the rolling window) ----------
 months, m = [], datetime(start.year, start.month, 1, tzinfo=timezone.utc)
